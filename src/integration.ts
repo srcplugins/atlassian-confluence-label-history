@@ -1,7 +1,12 @@
 import type { FetchAPI } from '@forge/api';
 import type { kvs as forgeKvs, Sort as ForgeSort } from '@forge/kvs';
 import type { privacy as forgePrivacy } from '@forge/api';
-import { UserError, confluenceReader } from './shared/confluence.mjs';
+import {
+  RefusedError,
+  UserError,
+  confluenceFailure,
+  confluenceReader,
+} from './shared/confluence.mjs';
 import { isRecord } from './shared/response.mjs';
 import { changeKey, isAccountId, isId, type Account, type LabelChange } from './changes';
 
@@ -52,6 +57,22 @@ export function createConfluence({ api, route }: ConfluenceDeps) {
       const page = body.results.find((p) => p.id === id);
       if (!page || !shownStatuses.has(page.status)) return undefined;
       return { id, title: page.title, archived: page.status === 'archived' };
+    },
+    /**
+     * Whether the page is one the viewer can read that was never published, after the list read
+     * left it out: Confluence's single page read answers its author `status: draft` (the list read
+     * refuses that status), and 404 to anyone it isn't shared with. Only a readable draft answers
+     * true; a refusal is false, so the page stays unavailable. A failed read (throttled, an outage,
+     * a lost or garbled answer) says nothing about access, so it throws its own error.
+     */
+    async isDraft(id: string) {
+      try {
+        const body: unknown = await read(route`/wiki/api/v2/pages/${id}`);
+        return isRecord(body) && body.id === id && body.status === 'draft';
+      } catch (error) {
+        if (error instanceof RefusedError) return false;
+        throw error;
+      }
     },
     /** Whether Confluence lets the viewer edit the page, and so its labels. */
     async canEdit(id: string) {
@@ -105,8 +126,9 @@ export function createConfluence({ api, route }: ConfluenceDeps) {
       // Confluence answers 400, not 403, to a viewer who can't edit the page (spec, Verified APIs).
       if ([400, 401, 403, 404].includes(response.status))
         throw new UserError("Confluence didn't let you change this page's labels.");
+      // Worded and logged as the reads are: only Confluence's Retry-After names a wait.
       if (response.status === 429)
-        throw new UserError('Confluence is busy (HTTP 429). Try again in a minute.');
+        throw confluenceFailure(429, response.headers?.get?.('Retry-After'));
       if (response.status >= 400 && response.status < 500)
         throw new UserError(`Confluence refused the label (HTTP ${response.status}).`);
       return 'unconfirmed';

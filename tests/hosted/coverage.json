@@ -32,10 +32,10 @@
       "id": "LH-04",
       "behavior": "A member who can edit a page restores a label the administrator removed: Restore shows only on the label's newest change, the confirmed restore adds the label back as the member, and the history records it under the member's name",
       "suite": "tests/hosted/label-history.features.spec.mjs",
-      "fixture": "Journaled administrator page in the marked fixture space; a run-unique label added and removed through REST as the administrator; the member's saved session",
-      "assertion": "The member's history says they can edit, shows one Restore, the restore answers the label, the open history shows the addition at once with no Restore left, an independent administrator read shows the label on the page, and the reopened history starts with the member's addition with no Restore left",
+      "fixture": "Journaled administrator page in the marked fixture space; two run-unique labels of over 50 characters that differ only at the end, both added and one then removed through REST as the administrator; the member's saved session",
+      "assertion": "The member's history says they can edit, shows one Restore, and fits Confluence's popup: no sideways scroll, no body cell whose content is wider than the cell (both labels whole) and Restore inside its cell; the restore answers the label, the open history shows the addition at once with no Restore left, an independent administrator read shows the label on the page, and the reopened history starts with the member's addition with no Restore left",
       "cleanup": "journal-verified",
-      "lowerLevelTests": ["tests/boundary.test.mjs"]
+      "lowerLevelTests": ["tests/boundary.test.mjs", "tests/popup.test.mjs"]
     },
     {
       "id": "LH-05",
@@ -63,6 +63,15 @@
       "assertion": "The member first sees the history of both pages; after the restriction Confluence refuses the page to the member, a history request for it from the open page's byline answers the public refusal, which the popup shows with Try again and no table, and the administrator still sees its history",
       "cleanup": "journal-verified",
       "lowerLevelTests": ["tests/boundary.test.mjs"]
+    },
+    {
+      "id": "LH-09",
+      "behavior": "A page that was never published shows, in its editor's byline item, a warning that label history works on published pages only, instead of a failure",
+      "suite": "tests/hosted/label-history.features.spec.mjs",
+      "fixture": "Journaled administrator page in the marked fixture space, created through REST as a draft and never published, and a published one; the member's saved session; cleanup deletes the draft (`?draft=true`) and confirms it gone",
+      "assertion": "Independent reads: the list read the app makes leaves the page out and the single read answers the administrator `status: draft`; the history answer is `{ unpublished: true }`, and the popup shows \"Label history couldn't be loaded.\" with \"Label history works on published pages only.\", no failure title, no Try again and no table; Confluence answers the member 404 for the draft, and the member's history request for it from a published page's byline answers the ordinary refusal",
+      "cleanup": "journal-verified",
+      "lowerLevelTests": ["tests/failures.test.mjs", "tests/popup.test.mjs"]
     }
   ],
   "manualJourneys": [],

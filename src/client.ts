@@ -45,10 +45,11 @@ function page(value: unknown): PageRef {
 
 /**
  * One page's changes, newest first, whether older ones were removed, and whether the viewer may
- * restore labels on the page.
+ * restore labels on the page; or `unpublished` for a page that was never published.
  */
 export function readHistory(response: unknown) {
   const value = unwrapResponse(response);
+  if (isRecord(value) && value.unpublished === true) return 'unpublished' as const;
   if (
     !isRecord(value) ||
     !Array.isArray(value.changes) ||

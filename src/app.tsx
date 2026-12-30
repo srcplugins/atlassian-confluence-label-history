@@ -17,6 +17,7 @@ import { PublicResponseError, isRecord } from './shared/response.mjs';
 import { readHistory, readRestore, restorable, type Change } from './client';
 
 // Dates follow the viewer's Confluence language and time zone, set once the product context loads.
+// The medium date ("Nov 10, 2026") names the month; it wraps inside its fixed-width column.
 let dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 function setConfluenceDates(locale: unknown, timeZone: unknown) {
   try {
@@ -52,6 +53,15 @@ function Failure({ message, retry }: { message: string; retry: () => void }) {
       <Button autoFocus onClick={retry}>
         Try again
       </Button>
+    </SectionMessage>
+  );
+}
+
+/** A page that was never published: expected, so a warning, with nothing to try again. */
+function Unpublished() {
+  return (
+    <SectionMessage appearance="warning" title="Label history couldn't be loaded.">
+      <Text>Label history works on published pages only.</Text>
     </SectionMessage>
   );
 }
@@ -144,11 +154,16 @@ const since = (changes: Change[], { label, after }: Awaited) => {
   return change && Date.parse(change.at) > after ? change : undefined;
 };
 
+/** A history read's state: the changes, or the never-published page's warning. */
+const shownAs = (history: ReturnType<typeof readHistory>) =>
+  history === 'unpublished' ? { unpublished: true } : { value: history };
+
 /** One page's label changes, newest first, in the popup under the page's title. */
 function PageHistory({ pageId, accountId }: { pageId: string; accountId: string | null }) {
   const [state, setState] = useState<{
-    value?: ReturnType<typeof readHistory>;
+    value?: Exclude<ReturnType<typeof readHistory>, 'unpublished'>;
     error?: string;
+    unpublished?: boolean;
   }>({});
   const [round, setRound] = useState(0);
   const [restore, setRestore] = useState<Restore>();
@@ -172,7 +187,7 @@ function PageHistory({ pageId, accountId }: { pageId: string; accountId: string 
     const n = ++latest.current;
     setState({});
     invoke<unknown>('history', { pageId })
-      .then((response) => n === latest.current && setState({ value: readHistory(response) }))
+      .then((response) => n === latest.current && setState(shownAs(readHistory(response))))
       .catch((error: unknown) => n === latest.current && setState({ error: failure(error) }));
   }, [pageId, round]);
   // While the table shows, rereads quietly until each awaited label has a newer recorded change: then
@@ -188,6 +203,12 @@ function PageHistory({ pageId, accountId }: { pageId: string; accountId: string 
         .then((response) => {
           if (n !== latest.current) return;
           const value = readHistory(response);
+          if (value === 'unpublished') {
+            updateAwaiting(() => []);
+            setPending([]);
+            setState({ unpublished: true });
+            return;
+          }
           const done = awaited.current.filter((a) => since(value.changes, a));
           const added = (label: string) =>
             done.some((a) => a.label === label && since(value.changes, a)?.action === 'added');
@@ -208,6 +229,7 @@ function PageHistory({ pageId, accountId }: { pageId: string; accountId: string 
     }, recheckMs);
     return () => clearTimeout(timer);
   }, [pageId, shown, awaiting, recheck]);
+  if (state.unpublished) return <Unpublished />;
   if (state.error) return <Failure message={state.error} retry={() => setRound((r) => r + 1)} />;
   if (!state.value) return <Spinner label="Loading label history" />;
   const { page, older, canEdit } = state.value;
@@ -257,32 +279,45 @@ function PageHistory({ pageId, accountId }: { pageId: string; accountId: string 
         Restore
       </Button>
     ) : null;
-  // A restore whose change Confluence hasn't sent by the last reread says so instead of a time.
-  const whenCell = (c: Change, i: number) =>
-    i < pending.length && recheck >= rechecks ? 'Not recorded yet' : when(c.at);
+  // A restore whose change Confluence hasn't sent by the last reread says so instead of a time. In
+  // Text, which wraps: Confluence keeps a bare string in a cell on one line, cut at the column.
+  const whenCell = (c: Change, i: number) => (
+    <Text>{i < pending.length && recheck >= rechecks ? 'Not recorded yet' : when(c.at)}</Text>
+  );
   return (
     <Stack space="space.200">
       {older ? <Text>The latest 100 changes. Older ones aren't kept.</Text> : null}
       {restore ? (
         <RestoreMessage restore={restore} confirm={confirm} close={() => setRestore(undefined)} />
       ) : null}
+      {/* Fixed widths keep the table inside Confluence's 500 px byline popup with Restore whole. A
+          label can be 255 characters with no space in it, so it wraps within its column, even
+          mid-word, and always shows whole: nothing is cut or left to a hover. */}
       <DynamicTable
         caption="Label changes"
+        isFixedSize
         head={{
-          cells: [
-            { key: 'when', content: 'When' },
-            { key: 'change', content: 'Change' },
-            { key: 'label', content: 'Label' },
-            { key: 'actor', content: 'Changed by' },
-            ...(canEdit ? [{ key: 'restore', content: 'Action' }] : []),
-          ],
+          cells: canEdit
+            ? [
+                { key: 'when', content: 'When', width: 22 },
+                { key: 'change', content: 'Change', width: 17 },
+                { key: 'label', content: 'Label', width: 23 },
+                { key: 'actor', content: 'Changed by', width: 20 },
+                { key: 'restore', content: 'Action', width: 18 },
+              ]
+            : [
+                { key: 'when', content: 'When', width: 25 },
+                { key: 'change', content: 'Change', width: 18 },
+                { key: 'label', content: 'Label', width: 34 },
+                { key: 'actor', content: 'Changed by', width: 23 },
+              ],
         }}
         rows={changes.map((c, i) => ({
           key: `${i}`,
           cells: [
             { key: 'when', content: whenCell(c, i) },
             { key: 'change', content: actionLozenge(c.action) },
-            { key: 'label', content: c.label },
+            { key: 'label', content: <Text>{c.label}</Text> },
             { key: 'actor', content: actor(c.actor) },
             ...(canEdit ? [{ key: 'restore', content: restoreCell(c, i) }] : []),
           ],

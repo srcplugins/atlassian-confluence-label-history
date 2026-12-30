@@ -96,6 +96,32 @@ export async function labelRun({ admin, member, recover, space: where = 'fixture
       },
     },
   };
+  // A page that was never published: created as a draft, which Confluence deletes outright
+  // (`?draft=true`) rather than trashing.
+  // Confluence's page lists leave drafts out (and refuse `status=draft`), so a draft whose create
+  // answer was lost can't be found or proven absent: cleanup stops for a person instead.
+  const drafts = {
+    ...pages,
+    find: async () => [],
+    absent: undefined,
+    async create(expected) {
+      const { status, body } = await admin('/wiki/api/v2/pages', 'POST', {
+        spaceId: space.id,
+        status: 'draft',
+        title: expected.title,
+        body: { representation: 'storage', value: '<p>Synthetic data only.</p>' },
+      });
+      if (status < 200 || status > 299) throw Error(`Draft create refused (HTTP ${status}).`);
+      return { id: body?.id };
+    },
+    async remove(entry) {
+      const { status } = await admin(`/wiki/api/v2/pages/${entry.id}?draft=true`, 'DELETE');
+      if (status < 200 || status > 299) throw Error(`Draft delete refused (HTTP ${status}).`);
+      for (let i = 0; i < 4 && (await pages.read(entry.id)) !== null; i++)
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+    },
+  };
+  adapters.draft = drafts;
   const run = recover
     ? new FixtureRun({ state, save: journal.save, adapters })
     : FixtureRun.create({
@@ -125,6 +151,12 @@ export async function labelRun({ admin, member, recover, space: where = 'fixture
     async createPage(name) {
       const marker = markers.runMarker(runId, ++count);
       const entry = await run.create('page', { marker, title: `${marker} ${name}` });
+      return { id: entry.id, title: entry.expected.title };
+    },
+    /** A disposable page in the run's space that was never published, the administrator's. */
+    async createDraft(name) {
+      const marker = markers.runMarker(runId, ++count);
+      const entry = await run.create('draft', { marker, title: `${marker} ${name}` });
       return { id: entry.id, title: entry.expected.title };
     },
     /** Adds or removes a label as one role's account; never repeated. */

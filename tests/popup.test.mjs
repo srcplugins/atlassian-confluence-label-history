@@ -9,6 +9,7 @@ import {
   open,
   rows,
   settle,
+  table,
   text,
 } from './support/popup.mjs';
 
@@ -61,6 +62,49 @@ test('a restore whose change is never recorded is reread 10 times, then says so'
   assert.equal(count('history'), 1 + rechecks);
   assert.equal(rows()[0][0], 'Not recorded yet');
   assert.equal(rows().length, 3);
+});
+
+// Confluence's byline popup gives the table 500 px. Fixed column widths keep it there with Restore
+// whole; the Label column wraps rather than truncates, so a label is always shown whole, never cut
+// or behind a hover that keyboard and touch can't reach.
+test('the table keeps fixed widths and shows every label whole, as plain wrapping text', async () => {
+  const long = `srcplugins-e2e-${'a'.repeat(40)}`;
+  const changes = [change(2, 'removed', `${long}-1`), change(1, 'added', `${long}-2`)];
+  for (const canEdit of [true, false]) {
+    await open({ history: () => ({ ok: true, value: { page, changes, older: false, canEdit } }) });
+    const shown = table();
+    assert.equal(shown.props.isFixedSize, true);
+    const widths = shown.head.map((cell) => cell.width);
+    assert.equal(
+      widths.reduce((sum, width) => sum + width, 0),
+      100,
+    );
+    assert.equal(widths.length, canEdit ? 5 : 4);
+    assert.deepEqual(
+      shown.head.filter((cell) => cell.shouldTruncate),
+      [],
+    );
+    const label = shown.head.findIndex((cell) => cell.cellKey === 'label');
+    assert.deepEqual(
+      shown.rows.map((row) => row[label]),
+      // Plain Text with no props: no clamp (`maxLines`), no tooltip around it.
+      changes.map((c) => ({ props: { cellKey: 'label' }, content: [`Text{}:${c.label}`] })),
+    );
+    // The date is Text too: in Confluence a bare string in a cell stays on one line, and a date
+    // wider than its column was cut (LH-04 measured 116 px in a 105 px cell).
+    assert.deepEqual(
+      shown.rows.map((row) => row[0].content),
+      [['Text{}:Nov 10, 2026, 10:02 AM'], ['Text{}:Nov 10, 2026, 10:01 AM']],
+    );
+  }
+});
+
+test("dates are medium dates in the viewer's language and time zone", async () => {
+  await open({ history: history(removal) });
+  assert.deepEqual(
+    rows().map((r) => r[0]),
+    ['Nov 10, 2026, 10:01 AM', 'Nov 10, 2026, 10:00 AM'],
+  );
 });
 
 test('a reread that fails to connect still counts toward the 10, and keeps the table', async () => {
@@ -146,12 +190,39 @@ test('a refusal on a reread shows instead of the old history', async () => {
   assert.equal(count('history'), 2);
 });
 
+test('a never-published page shows a warning, not a failure, with nothing to try again', async () => {
+  await open({ history: () => ({ ok: true, value: { unpublished: true } }) });
+  assert.deepEqual(messages(), [['warning', "Label history couldn't be loaded."]]);
+  assert.equal(text().includes('Label history works on published pages only.'), true);
+  assert.equal(buttons('Try again').length, 0);
+  assert.equal(rows().length, 0);
+  await wait(rechecks + 5);
+  assert.equal(count('history'), 1);
+});
+
+test('a real failure stays an error with its own message', async () => {
+  for (const error of [
+    "This page isn't available to you. It may be restricted, in the trash or deleted.",
+    'Confluence is unavailable (HTTP 503). Try again later.',
+    'Confluence refused the request (HTTP 403). Check your Confluence access.',
+  ]) {
+    await open({ history: () => ({ ok: false, error }) });
+    assert.deepEqual(messages(), [['error', "Label history couldn't load"]], error);
+    assert.equal(text().includes(error), true, error);
+    assert.equal(buttons('Try again').length, 1, error);
+    await close();
+  }
+  await open({ history: () => Promise.reject(Error('lost connection')) });
+  assert.deepEqual(messages(), [['error', "Label history couldn't load"]]);
+  assert.equal(text().includes('Connection failed. Try again.'), true);
+});
+
 test('every failed load offers Try again, which reads again', async () => {
   let reads = 0;
   await open({
     history: () =>
       ++reads === 1
-        ? { ok: false, error: 'Confluence is busy (HTTP 429). Try again in a minute.' }
+        ? { ok: false, error: 'Confluence is busy (HTTP 429). Try again later.' }
         : history(removal)(),
   });
   assert.equal(buttons('Try again').length, 1);
@@ -258,7 +329,7 @@ test('a reread the app reports as failed shows its message and Try again, and st
     history: () =>
       ++reads === 1
         ? history(removal)()
-        : { ok: false, error: 'Confluence is busy (HTTP 429). Try again in a minute.' },
+        : { ok: false, error: 'Confluence is busy (HTTP 429). Try again later.' },
     restore: confirmed,
   });
   await restore();
@@ -278,7 +349,7 @@ test('after a failed reread, Try again loads the table and rereads resume for a 
       reads++;
       if (reads === 1) return history(two)();
       if (reads === 2)
-        return { ok: false, error: 'Confluence is busy (HTTP 429). Try again in a minute.' };
+        return { ok: false, error: 'Confluence is busy (HTTP 429). Try again later.' };
       if (reads === 3) return new Promise((r) => (answerLoad = () => r(history(two)())));
       return history(both)();
     },
