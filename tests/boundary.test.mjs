@@ -76,6 +76,11 @@ const pagesRead = (ids, pages) => ({
   expect: { method: 'GET', path: `/wiki/api/v2/pages?id=${ids.join('%2C')}&limit=250` },
   body: { results: pages, _links: {} },
 });
+// The single read once the list read leaves a page out: 404 to anyone it is hidden from.
+const hiddenRead = (id) => ({
+  expect: { method: 'GET', path: `/wiki/api/v2/pages/${id}` },
+  status: 404,
+});
 test('a label event is stored as one minimal change, and a repeat overwrites itself', async () => {
   const { record, storage, sdk } = app();
   assert.equal(await record(labelEvent()), undefined);
@@ -193,7 +198,11 @@ test('a batch read Confluence cut short, refused or garbled fails the view, neve
       { status: 403 },
       /^Confluence refused the request \(HTTP 403\)\. Check your Confluence access\.$/,
     ],
-    [{ status: 429 }, /^Confluence is busy \(HTTP 429\)\. Try again in a minute\.$/],
+    [{ status: 429 }, /^Confluence is busy \(HTTP 429\)\. Try again later\.$/],
+    [
+      { status: 429, headers: { 'Retry-After': '90' } },
+      /^Confluence is busy \(HTTP 429\)\. Try again in 2 minutes\.$/,
+    ],
     [{ body: { results: [{ id: 1001 }] } }, /unreadable/],
     [Error('PRIVATE'), /^Confluence connection failed\. Try again\.$/],
   ]) {
@@ -226,7 +235,7 @@ test('a page history reads the page as the viewer first, then its changes', asyn
   sdk.assertDrained();
 
   // A page the viewer can't read shows nothing of its history.
-  const denied = app([pagesRead(['1001'], [])], storage);
+  const denied = app([pagesRead(['1001'], []), hiddenRead('1001')], storage);
   const result = await denied.resolvers.history({ context, payload: { pageId: '1001' } });
   assert.equal(result.ok, false);
   assert.match(result.error, /isn't available to you/);
@@ -249,7 +258,7 @@ test('every entry point checks the license and the signed-in user before any rea
       for (const ctx of [context, undefined, { accountId: ' ' }]) {
         const storage = memoryEntities();
         // A licensed, signed-in call gets as far as reading the page, which the viewer can't see.
-        const sdk = confluenceContract(pagesRead(['1001'], []));
+        const sdk = confluenceContract(pagesRead(['1001'], []), hiddenRead('1001'));
         const result = await call({ ...sdk, ...storage, appContext: () => appContext }, ctx);
         const allowed = licensed && ctx === context;
         assert.equal(result.ok, false, `${name} ${state} ${JSON.stringify(ctx)}`);
@@ -310,7 +319,7 @@ test('the Rovo action reads one page as the asking user and answers with its lat
   sdk.assertDrained();
 
   // A page the asker can't read is refused, with nothing from its history.
-  const hidden = app([pagesRead(['1002'], [])], storage);
+  const hidden = app([pagesRead(['1002'], []), hiddenRead('1002')], storage);
   const denied = await hidden.rovo({ pageId: '1002' }, { principal: { accountId: 'asker' } });
   assert.equal(denied.ok, false);
   assert.match(denied.error, /isn't available to you/);
@@ -442,7 +451,7 @@ test('a restore that no longer applies is refused before any write', async () =>
   for (const [payload, responses, expected] of [
     [{ label: 'two words' }, [], /^Choose a removed label\.$/],
     [{ pageId: '../1' }, [], /^Choose a Confluence page\.$/],
-    [{}, [pagesRead(['1001'], [])], /isn't available to you/],
+    [{}, [pagesRead(['1001'], []), hiddenRead('1001')], /isn't available to you/],
     [{}, [pagesRead(['1001'], [pageBody('1001', { status: 'archived' })])], /archived page/],
     // Its newest change added it, or it was never recorded.
     [{ label: 'readded' }, [pagesRead(['1001'], [pageBody('1001')])], /no removal to undo/],
@@ -471,7 +480,12 @@ test('a refused restore is an error, an unconfirmed one is told apart, and neith
     [{ status: 403 }, /^Confluence didn't let you change this page's labels\.$/],
     [{ status: 400 }, /^Confluence didn't let you change this page's labels\.$/],
     [{ status: 409 }, /^Confluence refused the label \(HTTP 409\)\.$/],
-    [{ status: 429 }, /^Confluence is busy/],
+    // A throttled write words its wait as the reads do: only Confluence's Retry-After names one.
+    [{ status: 429 }, /^Confluence is busy \(HTTP 429\)\. Try again later\.$/],
+    [
+      { status: 429, headers: { 'Retry-After': '90' } },
+      /^Confluence is busy \(HTTP 429\)\. Try again in 2 minutes\.$/,
+    ],
     [{ status: 503 }, { label: 'approved', confirmed: false }],
     [Error('PRIVATE'), { label: 'approved', confirmed: false }],
   ]) {
@@ -626,6 +640,10 @@ test('the UI reads only well-formed envelopes', () => {
     { page, changes: [change], older: false, canEdit: true },
     { canEdit: 'yes' },
   );
+  // A never-published page is its own answer; anything short of `unpublished: true` isn't it.
+  assert.equal(readHistory({ ok: true, value: { unpublished: true } }), 'unpublished');
+  for (const value of [{ unpublished: 'true' }, { unpublished: false }, { unpublished: 1 }])
+    assert.throws(() => readHistory({ ok: true, value }), JSON.stringify(value));
   assertEnvelopeReader(readRestore, { label: 'approved', confirmed: true }, { label: '' });
   assert.throws(() => readRestore({ ok: true, value: { label: 'approved' } }));
   for (const bad of [{ action: 'renamed' }, { at: 'soon' }, { label: '' }, { actor: '' }])

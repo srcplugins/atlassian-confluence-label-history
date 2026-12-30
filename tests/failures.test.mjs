@@ -42,6 +42,13 @@ const pagesRead = (id, pages = [pageBody(id)]) => ({
   expect: { method: 'GET', path: `/wiki/api/v2/pages?id=${id}&limit=250` },
   body: { results: pages, _links: {} },
 });
+// The single read made once the list read leaves the page out. Measured on development: 404 to
+// anyone the page is hidden from, and 200 with `status: draft` to the author of a never-published
+// page (spec, Verified APIs).
+const pageRead = (id, answer = { status: 404 }) => ({
+  expect: { method: 'GET', path: `/wiki/api/v2/pages/${id}` },
+  ...answer,
+});
 const operations = {
   expect: { method: 'GET', path: '/wiki/api/v2/pages/1001/operations' },
   body: { operations: [{ operation: 'update', targetType: 'page' }] },
@@ -166,9 +173,85 @@ test('the byline shows 100 changes and says when older ones went; Rovo answers 2
 test('a page read answering with another page shows nothing', async () => {
   const storage = memoryEntities();
   await app([], storage).record(labelEvent());
-  const result = await history(app([pagesRead('1001', [pageBody('1002')])], storage));
+  const result = await history(
+    app([pagesRead('1001', [pageBody('1002')]), pageRead('1001')], storage),
+  );
   assert.equal(result.ok, false);
   assert.match(result.error, /isn't available to you/);
+});
+
+test('only a never-published page the viewer can read gets the published-pages-only answer', async () => {
+  const published = 'Label history works on published pages only.';
+  const unavailable =
+    "This page isn't available to you. It may be restricted, in the trash or deleted.";
+  const draft = { body: { id: '1001', title: 'Draft', spaceId: '42', status: 'draft' } };
+  const storage = memoryEntities();
+  await removal(storage);
+
+  // The byline answers a value, not a failure: the popup shows it as a warning.
+  const byline = app([pagesRead('1001', []), pageRead('1001', draft)], storage);
+  assert.deepEqual(await history(byline), { ok: true, value: { unpublished: true } });
+  byline.sdk.assertDrained();
+  assert.ok(byline.sdk.calls.every((c) => c.actor === 'asUser' && c.method === 'GET'));
+  // Rovo and a direct restore refuse with the same words, and the restore writes nothing.
+  const rovo = app([pagesRead('1001', []), pageRead('1001', draft)], storage);
+  assert.deepEqual(await rovo.rovo({ pageId: '1001' }, asker), { ok: false, error: published });
+  const direct = app([pagesRead('1001', []), pageRead('1001', draft)], storage);
+  assert.deepEqual(await restore(direct), { ok: false, error: published });
+  assert.ok(direct.sdk.calls.every((c) => c.method === 'GET'));
+
+  // A refusal or an answer that isn't this page's draft leaves the page unavailable: hidden (404),
+  // trashed (what an administrator's read answers), another page's draft.
+  for (const answer of [
+    { status: 404 },
+    { status: 403 },
+    { body: { ...draft.body, status: 'trashed' } },
+    { body: { ...draft.body, status: 'current' } },
+    { body: { ...draft.body, id: '1002' } },
+    { body: [] },
+  ]) {
+    const a = app([pagesRead('1001', []), pageRead('1001', answer)], storage);
+    assert.deepEqual(await history(a), { ok: false, error: unavailable }, JSON.stringify(answer));
+    a.sdk.assertDrained();
+  }
+  // A draft check that failed says nothing about access, so it reports its failure, not a refusal
+  // (owner, 2026-12-02): throttled, an outage, a lost or garbled answer. Still no history.
+  for (const [answer, error] of [
+    [{ status: 429 }, 'Confluence is busy (HTTP 429). Try again later.'],
+    [
+      { status: 429, headers: { 'Retry-After': '90' } },
+      'Confluence is busy (HTTP 429). Try again in 2 minutes.',
+    ],
+    [{ status: 503 }, 'Confluence is unavailable (HTTP 503). Try again later.'],
+    [{ status: 400 }, 'Confluence request failed (HTTP 400).'],
+    [{ invalidJson: true }, 'Confluence returned unreadable data.'],
+    [Error('PRIVATE'), 'Confluence connection failed. Try again.'],
+  ]) {
+    const single = answer instanceof Error ? answer : pageRead('1001', answer);
+    for (const call of [history, restore, (a) => a.rovo({ pageId: '1001' }, asker)]) {
+      const lines = [];
+      const spy = mock.method(console, 'error', (...l) => lines.push(l.join(' ')));
+      const a = app([pagesRead('1001', []), single], storage);
+      try {
+        assert.deepEqual(await call(a), { ok: false, error }, JSON.stringify(answer));
+      } finally {
+        spy.mock.restore();
+      }
+      a.sdk.assertDrained();
+      assert.ok(a.sdk.calls.every((c) => c.method === 'GET'));
+      // Only a throttled read logs, once, with the fixed line.
+      assert.deepEqual(lines, answer.status === 429 ? ['{"event":"confluence_throttled"}'] : []);
+    }
+  }
+
+  // Forge's missing-access error still leaves the resolver, so Forge can prompt.
+  const consent = Object.assign(new Error('Authentication Required'), {
+    name: 'NEEDS_AUTHENTICATION_ERR',
+  });
+  await assert.rejects(
+    history(app([pagesRead('1001', []), consent], storage)),
+    (e) => e === consent,
+  );
 });
 
 test("Forge's missing-access error on the write leaves the resolver, too", async () => {
@@ -185,6 +268,28 @@ test("Forge's missing-access error on the write leaves the resolver, too", async
     restore(app([pagesRead('1001'), labels, consent], storage)),
     (e) => e === consent,
   );
+});
+
+test('a throttled restore logs the fixed throttle line once, and nothing else', async () => {
+  const storage = memoryEntities();
+  await removal(storage);
+  const labels = {
+    expect: { method: 'GET', path: '/wiki/api/v2/pages/1001/labels?prefix=global&limit=250' },
+    body: { results: [], _links: {} },
+  };
+  const write = {
+    expect: { method: 'POST', path: '/wiki/rest/api/content/1001/label' },
+    status: 429,
+  };
+  const lines = [];
+  const spy = mock.method(console, 'error', (...a) => lines.push(a.join(' ')));
+  try {
+    const result = await restore(app([pagesRead('1001'), labels, write], storage));
+    assert.equal(result.ok, false);
+  } finally {
+    spy.mock.restore();
+  }
+  assert.deepEqual(lines, ['{"event":"confluence_throttled"}']);
 });
 
 test('the triggers read only the fields they store, never the context token', async () => {
@@ -255,8 +360,8 @@ test('nothing about a change or a refused page is logged', async () => {
   try {
     const storage = memoryEntities();
     await app([], storage).record(labelEvent());
-    await history(app([pagesRead('1001', [])], storage));
-    await app([pagesRead('1001', [])], storage).rovo({ pageId: '1001' }, asker);
+    await history(app([pagesRead('1001', []), pageRead('1001')], storage));
+    await app([pagesRead('1001', []), pageRead('1001')], storage).rovo({ pageId: '1001' }, asker);
   } finally {
     for (const spy of spies) spy.mock.restore();
   }

@@ -6,7 +6,7 @@
 
 See who added or removed labels on your Confluence pages, and when. Review the history and restore a label removed by mistake.
 
-[Website](https://srcplugins.com/plugins/atlassian/label-history-for-confluence/)
+[Watch the demo](https://youtu.be/sKz8DCQNUdw) · [Atlassian Marketplace](https://marketplace.atlassian.com/apps/2361410303/label-history-for-confluence) · [Website](https://srcplugins.com/plugins/atlassian/label-history-for-confluence/)
 
 ## Features
 
@@ -41,7 +41,7 @@ History reads and restores respect Confluence's user permissions. You can view h
 
 ## Data
 
-Label History stores page IDs, the label's ID and name, whether it was added or removed, when and the actor's account ID in Atlassian Forge, and for each account ID when the app first stored it. Page titles are read as you when needed; page content, other labels, display names and email addresses aren't stored. History has no time limit: a page's older changes are removed only as new ones are recorded. Each week the app reports the account IDs it stores to Atlassian. Each recorded account ID is kept, and reported weekly, until Atlassian reports the account closed or the app is uninstalled, even after the changes naming it are removed. Within about a week of Atlassian reporting a closure, its ID is removed and its changes show an unknown actor.
+Label History stores page IDs, the label's ID and name, whether it was added or removed, when and the actor's account ID in Atlassian Forge, and for each account ID when the app first stored it. Page titles are read as you when needed; page content, other labels, display names and email addresses aren't stored. History has no time limit: a page's older changes are removed only as new ones are recorded. Each week the app reports the account IDs it stores to Atlassian. Each recorded account ID is kept, and reported weekly, until Atlassian reports the account closed or the app is uninstalled, even after the changes naming it are removed. Once Atlassian reports an account closed, the weekly run removes its ID and its changes show an unknown actor; an account named on thousands of changes, or one whose changes are slow to re-index, can take more than one weekly run.
 
 Moved and archived pages keep their history. Trashed pages keep it hidden. Confluence's page deletion event removes the history while the app is licensed; pages purged while it isn't, and whole deleted spaces, may leave hidden records until uninstall.
 
@@ -57,6 +57,6 @@ For questions, bug reports, or feature requests, email **support@srcplugins.com*
 
 ## License
 
-Licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE.md).
+Licensed under the [Apache License 2.0](LICENSE.md).
 
 Third-party components and licenses are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

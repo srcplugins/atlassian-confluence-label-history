@@ -8,6 +8,7 @@ import {
   bylineHistory,
   changeRows,
   historyWhen,
+  popupWidths,
   redirectHistory,
   restoreLabel,
 } from './support/app.mjs';
@@ -119,18 +120,30 @@ test('LH-04 a member restores a removed label from the history, and the restore 
 }) => {
   const { admin, member } = labels.accounts;
   const target = await labels.createPage('Restored label');
+  // Two run labels of over 50 characters that differ only at the end, wider than the Label column.
   const label = labels.label();
+  const neighbour = labels.label();
   await labels.change('admin', target.id, 'add', label);
+  await labels.change('admin', target.id, 'add', neighbour);
   await labels.change('admin', target.id, 'remove', label);
   const history = await historyWhen(pages.member, labels.space.key, target.id, (h) =>
     expect(summary(h.changes)).toEqual([
       { action: 'removed', label, actor: admin },
+      { action: 'added', label: neighbour, actor: admin },
       { action: 'added', label, actor: admin },
     ]),
   );
   expect(history.canEdit).toBe(true);
-  // Only the newest change, the removal, can be undone.
+  // Only the removal, the label's newest change, can be undone.
   await expect(changeRows(pages.member).getByRole('button', { name: 'Restore' })).toHaveCount(1);
+  // With the Action column shown, the table fits Confluence's popup: no sideways scrolling, every
+  // label shows whole (wrapped, not cut, and free to break mid-word), and Restore is whole inside
+  // its cell.
+  const widths = await popupWidths(pages.member);
+  expect(widths.clientWidth, JSON.stringify(widths)).toBeGreaterThan(0);
+  expect(widths.scrollWidth, JSON.stringify(widths)).toBe(widths.clientWidth);
+  expect(widths.clipped, JSON.stringify(widths)).toEqual([]);
+  expect(widths.unbreakable, JSON.stringify(widths)).toEqual([]);
 
   expect(await restoreLabel(pages.member, label)).toEqual({
     ok: true,
@@ -141,7 +154,7 @@ test('LH-04 a member restores a removed label from the history, and the restore 
   await expect(pages.member.getByRole('button', { name: 'Close' })).toBeFocused();
   // The open history shows the restore at once, and the label can't be restored again.
   const rows = changeRows(pages.member);
-  await expect(rows).toHaveCount(3, { timeout: 5000 });
+  await expect(rows).toHaveCount(4, { timeout: 5000 });
   await expect(rows.nth(0)).toContainText('Added');
   await expect(rows.nth(0)).toContainText(label);
   await expect(rows.getByRole('button', { name: 'Restore' })).toHaveCount(0);
@@ -151,7 +164,7 @@ test('LH-04 a member restores a removed label from the history, and the restore 
   await historyWhen(pages.member, labels.space.key, target.id, (h) =>
     expect(summary(h.changes)[0]).toEqual({ action: 'added', label, actor: member }),
   );
-  await expect(changeRows(pages.member)).toHaveCount(3);
+  await expect(changeRows(pages.member)).toHaveCount(4);
   await expect(changeRows(pages.member).getByRole('button', { name: 'Restore' })).toHaveCount(0);
 });
 
@@ -205,6 +218,38 @@ test("LH-07 discarding a page's unpublished draft keeps the page's history", asy
       { action: 'added', label: first, actor: admin },
     ]),
   );
+});
+
+test('LH-09 a page that was never published says label history works on published pages only, as a warning', async ({
+  page,
+  pages,
+  labels,
+}) => {
+  const draft = await labels.createDraft('Never published');
+  const open = await labels.createPage('Published');
+  // Confluence itself: the list read the app makes leaves the page out, and the single read
+  // shows its author that it is a draft and hides it from the member.
+  const list = await labels.calls.admin(`/wiki/api/v2/pages?id=${draft.id}&limit=250`);
+  expect(list.status).toBe(200);
+  expect(list.body.results).toEqual([]);
+  const single = await labels.calls.admin(`/wiki/api/v2/pages/${draft.id}`);
+  expect([single.status, single.body?.status]).toEqual([200, 'draft']);
+  expect((await labels.calls.member(`/wiki/api/v2/pages/${draft.id}`)).status).toBe(404);
+
+  // Its byline shows only in the editor. (Regular expressions, so the locator check matches them
+  // against the app's text.)
+  expect(await bylineHistory(page, labels.space.key, draft.id, { editor: true })).toEqual({
+    ok: true,
+    value: { unpublished: true },
+  });
+  await expect(page.getByText(/Label history couldn't be loaded\./)).toBeVisible();
+  await expect(page.getByText('Label history works on published pages only.')).toBeVisible();
+  await expect(page.getByText(/Label history couldn't load/)).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
+  await expect(changeRows(page)).toHaveCount(0);
+
+  // Someone the draft isn't shared with gets the ordinary refusal, not the warning.
+  expect(await historyOf(pages.member, labels.space.key, open.id, draft.id)).toEqual(refusal);
 });
 
 test.describe('in a personal space', () => {

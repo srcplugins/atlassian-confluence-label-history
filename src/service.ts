@@ -22,14 +22,21 @@ const summary = ({ at, action, labelName, actor }: LabelChange) => ({
   actor: actor ?? null,
 });
 
+/** The page was never published: an expected state, not a failure. */
+class Unpublished extends UserError {
+  constructor() {
+    super('Label history works on published pages only.');
+  }
+}
+
 export function createService({ confluence, store }: { confluence: Confluence; store: Store }) {
   async function visiblePage(id: string) {
     const page = await confluence.page(id);
-    if (!page)
-      throw new UserError(
-        "This page isn't available to you. It may be restricted, in the trash or deleted.",
-      );
-    return page;
+    if (page) return page;
+    if (await confluence.isDraft(id)) throw new Unpublished();
+    throw new UserError(
+      "This page isn't available to you. It may be restricted, in the trash or deleted.",
+    );
   }
 
   /** A page's changes, newest first, after Confluence confirms the viewer can read the page. */
@@ -46,9 +53,18 @@ export function createService({ confluence, store }: { confluence: Confluence; s
 
   return {
     history,
-    /** The byline's history, with whether the viewer may restore labels on the page. */
+    /**
+     * The byline's history, with whether the viewer may restore labels on the page, or
+     * `{ unpublished: true }` for a page that was never published (the byline shows in its editor).
+     */
     async pageHistory(pageId: unknown) {
-      const found = await history(pageId);
+      let found;
+      try {
+        found = await history(pageId);
+      } catch (error) {
+        if (error instanceof Unpublished) return { unpublished: true as const };
+        throw error;
+      }
       return {
         ...found,
         canEdit: !found.page.archived && (await confluence.canEdit(found.page.id)),

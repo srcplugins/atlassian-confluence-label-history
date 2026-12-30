@@ -147,6 +147,25 @@ export function text(node = tree) {
 }
 /** The table's rows, each as its cells' text. */
 export const rows = () => all('Row').map((row) => row.children.map((cell) => text(cell)));
+/**
+ * The history table as UI Kit receives it: its own props, its head cells' props, and each body
+ * row's cells as `{ props, content }`, where content lists the cell's elements by type with their
+ * props and text (`Text{}:approved`; a clamp would read `Text{"maxLines":1}:approved`).
+ */
+export function table() {
+  const [dynamic] = all('DynamicTable');
+  if (!dynamic) return undefined;
+  const part = (name) => dynamic.children.find((c) => c.props.name === name)?.children ?? [];
+  const content = (cell) =>
+    cell.children.map((c) => `${c.type}${JSON.stringify(c.props)}:${text(c)}`);
+  return {
+    props: dynamic.props,
+    head: part('head').map((cell) => cell.props),
+    rows: part('rows').map((row) =>
+      row.children.map((cell) => ({ props: cell.props, content: content(cell) })),
+    ),
+  };
+}
 /** Section messages as `[appearance, title]`. */
 export const messages = () => all('SectionMessage').map((m) => [m.props.appearance, m.props.title]);
 /** The buttons whose text is `label`. */
